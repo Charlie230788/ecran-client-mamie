@@ -32,6 +32,16 @@ class MainActivity : Activity() {
     private var awaitingActivation = false
     private val handler = Handler(Looper.getMainLooper())
 
+    // Le lecteur de carte Bluetooth (Mini Card Reader) se deconnecte de Viva Terminal
+    // apres un moment d'inactivite. Avant une vente, si ca fait trop longtemps qu'on
+    // n'a pas parle a Viva Terminal, on lui envoie d'abord un petit "ping" (comme si
+    // on rouvrait l'appli) pour qu'il ait le temps de se reconnecter en Bluetooth,
+    // avant d'envoyer la vraie demande de paiement.
+    private var lastVivaContactAt: Long = 0L
+    private var pingInFlight = false
+    private val RECONNECT_GAP_MS = 5 * 60 * 1000L
+    private val RECONNECT_DELAY_MS = 1500L
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,13 +130,13 @@ class MainActivity : Activity() {
         if (asked) return
         asked = true
         AlertDialog.Builder(this)
-            .setTitle("Autorisation")
-            .setMessage("Pour pouvoir annuler un paiement depuis la caisse, autorise Ecran client a s'afficher par-dessus les autres applications.")
-            .setPositiveButton("Autoriser") { _, _ ->
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
-            }
-            .setNegativeButton("Plus tard", null)
-            .show()
+        .setTitle("Autorisation")
+        .setMessage("Pour pouvoir annuler un paiement depuis la caisse, autorise Ecran client a s'afficher par-dessus les autres applications.")
+        .setPositiveButton("Autoriser") { _, _ ->
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+        }
+        .setNegativeButton("Plus tard", null)
+        .show()
     }
 
     private fun ensureOverlay() {
@@ -137,7 +147,7 @@ class MainActivity : Activity() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
-        )
+            )
         lp.gravity = Gravity.TOP or Gravity.START
         try {
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(v, lp)
@@ -150,11 +160,11 @@ class MainActivity : Activity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+                                                   or View.SYSTEM_UI_FLAG_FULLSCREEN
+                                                   or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                                   or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                                   or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                                   or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
         }
     }
 
@@ -169,10 +179,16 @@ class MainActivity : Activity() {
         if (awaitingActivation) {
             awaitingActivation = false
             showActivationResult(o)
-        } else {
-            reportResultDirect(o)
-            pending = o.toString()
+            return
         }
+        // Reponse a notre propre ping de reconnexion : on l'avale, elle ne doit pas
+        // etre transmise a la page web comme un vrai "abort" du client.
+        if (pingInFlight && o.optString("action", "").equals("abort", ignoreCase = true)) {
+            pingInFlight = false
+            return
+        }
+        reportResultDirect(o)
+        pending = o.toString()
     }
 
     // Rapporte le resultat du paiement directement au serveur (sans dependre de la WebView / JS),
@@ -242,44 +258,44 @@ class MainActivity : Activity() {
         et.hint = "Lien ou code de l'ecran client"
         et.inputType = InputType.TYPE_TEXT_VARIATION_URI
         AlertDialog.Builder(this)
-            .setTitle("Ecran client")
-            .setMessage("Colle ici le lien de l'ecran client.")
-            .setView(et)
-            .setCancelable(false)
-            .setPositiveButton("OK") { _, _ ->
-                val v = et.text.toString().trim()
-                var host = "https://mamamiefoodtruck.com"
-                var tok: String? = null
-                val m = Regex("(https://[^/ ]+)/[?]mmf_ecran=([0-9A-Za-z]+)").find(v)
-                if (m != null) {
-                    host = m.groupValues[1]
-                    tok = m.groupValues[2]
-                } else if (Regex("[0-9A-Za-z]{16,}").matches(v)) {
-                    tok = v
-                }
-                if (tok == null) {
-                    ask()
-                } else {
-                    val url = host + "/?mmf_ecran=" + tok + "&app=1"
-                    getSharedPreferences("cfg", Context.MODE_PRIVATE).edit().putString("url", url).apply()
-                    web.loadUrl(url)
-                }
+        .setTitle("Ecran client")
+        .setMessage("Colle ici le lien de l'ecran client.")
+        .setView(et)
+        .setCancelable(false)
+        .setPositiveButton("OK") { _, _ ->
+            val v = et.text.toString().trim()
+            var host = "https://mamamiefoodtruck.com"
+            var tok: String? = null
+            val m = Regex("(https://[^/ ]+)/[?]mmf_ecran=([0-9A-Za-z]+)").find(v)
+            if (m != null) {
+                host = m.groupValues[1]
+                tok = m.groupValues[2]
+            } else if (Regex("[0-9A-Za-z]{16,}").matches(v)) {
+                tok = v
             }
-            .show()
+            if (tok == null) {
+                ask()
+            } else {
+                val url = host + "/?mmf_ecran=" + tok + "&app=1"
+                getSharedPreferences("cfg", Context.MODE_PRIVATE).edit().putString("url", url).apply()
+                web.loadUrl(url)
+            }
+        }
+        .show()
     }
 
     private fun menu() {
         AlertDialog.Builder(this)
-            .setItems(arrayOf("Recharger", "Changer le lien", "Activer la caisse (Viva)", "Reinitialiser Viva (POS)", "Quitter")) { _, w ->
-                when (w) {
-                    0 -> web.reload()
-                    1 -> ask()
-                    2 -> askActivation()
-                    3 -> resetPos()
-                    else -> finishAffinity()
-                }
+        .setItems(arrayOf("Recharger", "Changer le lien", "Activer la caisse (Viva)", "Reinitialiser Viva (POS)", "Quitter")) { _, w ->
+            when (w) {
+                0 -> web.reload()
+                1 -> ask()
+                2 -> askActivation()
+                3 -> resetPos()
+                else -> finishAffinity()
             }
-            .show()
+        }
+        .show()
     }
 
     private var ticking = false
@@ -307,12 +323,37 @@ class MainActivity : Activity() {
         }
     }
 
+    // Ping silencieux pour reveiller/reconnecter Viva Terminal (et son lien Bluetooth
+    // avec le Mini Card Reader) sans faire de vraie vente. Utilise le meme chemin
+    // (ouverture de l'appli Viva Terminal) que quand on la rouvre a la main.
+    private fun reconnectPing() {
+        pingInFlight = true
+        val uri = "vivapayclient://pay/v1?appId=fr.mamamiefoodtruck.caisse&action=abort&callback=" + Uri.encode("mmfecran://result")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
+        } catch (e: ActivityNotFoundException) {
+            pingInFlight = false
+        }
+    }
+
     private fun launchPay(cents: Int, id: String) {
+        val now = System.currentTimeMillis()
+        val stale = lastVivaContactAt == 0L || (now - lastVivaContactAt) > RECONNECT_GAP_MS
+        lastVivaContactAt = now
         startTicker()
+        if (stale) {
+            reconnectPing()
+            handler.postDelayed({ doLaunchPay(cents, id) }, RECONNECT_DELAY_MS)
+        } else {
+            doLaunchPay(cents, id)
+        }
+    }
+
+    private fun doLaunchPay(cents: Int, id: String) {
         val uri = "vivapayclient://pay/v1?appId=fr.mamamiefoodtruck.caisse&action=sale&amount=" + cents +
-            "&clientTransactionId=" + Uri.encode(id) +
-            "&customerTrns=" + Uri.encode("Ma Mamie") +
-            "&protocol=int_default&paymentMethod=CardPresent&show_transaction_result=false&callback=" + Uri.encode("mmfecran://result")
+        "&clientTransactionId=" + Uri.encode(id) +
+        "&customerTrns=" + Uri.encode("Ma Mamie") +
+        "&protocol=int_default&paymentMethod=CardPresent&show_transaction_result=false&callback=" + Uri.encode("mmfecran://result")
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
         } catch (e: ActivityNotFoundException) {
@@ -328,67 +369,67 @@ class MainActivity : Activity() {
         val etKey = EditText(this)
         etKey.hint = "Api Key (portail Viva)"
         AlertDialog.Builder(this)
-            .setTitle("Activer la caisse")
-            .setMessage("Colle ta cle API Viva (apikey), celle du compte MARCHAND, pas celle du partenaire.")
-            .setView(etKey)
-            .setNegativeButton("Annuler", null)
-            .setPositiveButton("Suivant") { _, _ ->
-                val apikey = etKey.text.toString().trim()
-                if (apikey.isNotEmpty()) askActivationSecret(apikey)
-            }
-            .show()
+        .setTitle("Activer la caisse")
+        .setMessage("Colle ta cle API Viva (apikey), celle du compte MARCHAND, pas celle du partenaire.")
+        .setView(etKey)
+        .setNegativeButton("Annuler", null)
+        .setPositiveButton("Suivant") { _, _ ->
+            val apikey = etKey.text.toString().trim()
+            if (apikey.isNotEmpty()) askActivationSecret(apikey)
+        }
+        .show()
     }
 
     private fun askActivationSecret(apikey: String) {
         val etSecret = EditText(this)
         etSecret.hint = "Api Secret (portail Viva)"
         AlertDialog.Builder(this)
-            .setTitle("Activer la caisse")
-            .setMessage("Colle ton secret API Viva (apiSecret).")
-            .setView(etSecret)
-            .setNegativeButton("Annuler", null)
-            .setPositiveButton("Activer") { _, _ ->
-                val secret = etSecret.text.toString().trim()
-                if (secret.isNotEmpty()) activatePos(apikey, secret)
-            }
-            .show()
+        .setTitle("Activer la caisse")
+        .setMessage("Colle ton secret API Viva (apiSecret).")
+        .setView(etSecret)
+        .setNegativeButton("Annuler", null)
+        .setPositiveButton("Activer") { _, _ ->
+            val secret = etSecret.text.toString().trim()
+            if (secret.isNotEmpty()) activatePos(apikey, secret)
+        }
+        .show()
     }
 
     private fun activatePos(apikey: String, apiSecret: String) {
         awaitingActivation = true
         val uri = "vivapayclient://pay/v1?appId=fr.mamamiefoodtruck.caisse&action=activatePos" +
-            "&apikey=" + Uri.encode(apikey) +
-            "&apiSecret=" + Uri.encode(apiSecret) +
-            "&callback=" + Uri.encode("mmfecran://result")
+        "&apikey=" + Uri.encode(apikey) +
+        "&apiSecret=" + Uri.encode(apiSecret) +
+        "&callback=" + Uri.encode("mmfecran://result")
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
         } catch (e: ActivityNotFoundException) {
             awaitingActivation = false
             AlertDialog.Builder(this)
-                .setTitle("Erreur")
-                .setMessage("Viva Terminal introuvable sur cet appareil.")
-                .setPositiveButton("OK", null)
-                .show()
+            .setTitle("Erreur")
+            .setMessage("Viva Terminal introuvable sur cet appareil.")
+            .setPositiveButton("OK", null)
+            .show()
         }
     }
 
-        private fun resetPos() {
+    private fun resetPos() {
         awaitingActivation = true
         val uri = "vivapayclient://pay/v1?appId=fr.mamamiefoodtruck.caisse&action=reset&softReset=false" +
-            "&callback=" + Uri.encode("mmfecran://result")
+        "&callback=" + Uri.encode("mmfecran://result")
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
         } catch (e: ActivityNotFoundException) {
             awaitingActivation = false
             AlertDialog.Builder(this)
-                .setTitle("Erreur")
-                .setMessage("Viva Terminal introuvable sur cet appareil.")
-                .setPositiveButton("OK", null)
-                .show()
+            .setTitle("Erreur")
+            .setMessage("Viva Terminal introuvable sur cet appareil.")
+            .setPositiveButton("OK", null)
+            .show()
         }
     }
 
-private fun showActivationResult(o: JSONObject) {
+    private fun showActivationResult(o: JSONObject) {
         val status = if (o.has("status")) o.getString("status") else "inconnu"
         val msg = if (status == "success") {
             "Caisse activee avec succes sur cet appareil.\n" + o.toString()
@@ -396,10 +437,10 @@ private fun showActivationResult(o: JSONObject) {
             "Echec de l'activation.\n" + o.toString()
         }
         AlertDialog.Builder(this)
-            .setTitle("Resultat Viva (" + (if (o.has("action")) o.getString("action") else "?") + ")")
-            .setMessage(msg)
-            .setPositiveButton("OK", null)
-            .show()
+        .setTitle("Resultat Viva (" + (if (o.has("action")) o.getString("action") else "?") + ")")
+        .setMessage(msg)
+        .setPositiveButton("OK", null)
+        .show()
     }
 
     inner class Bridge {
@@ -414,4 +455,3 @@ private fun showActivationResult(o: JSONObject) {
         }
     }
 }
-
