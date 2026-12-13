@@ -346,19 +346,11 @@ override fun onPause() {
     }
 
     private fun launchPay(cents: Int, id: String) {
-        val now = System.currentTimeMillis()
-        val stale = lastVivaContactAt == 0L || (now - lastVivaContactAt) > RECONNECT_GAP_MS
-        lastVivaContactAt = now
-        startTicker()
-        if (stale) {
-            reconnectPing()
-            handler.postDelayed({ doLaunchPay(cents, id) }, RECONNECT_DELAY_MS)
-        } else {
-            doLaunchPay(cents, id)
-        }
+            startTicker()
+        doLaunchPay(cents, id)
     }
-
-    private fun doLaunchPay(cents: Int, id: String) {
+    
+        private fun doLaunchPay(cents: Int, id: String) {
         val uri = "vivapayclient://pay/v1?appId=fr.mamamiefoodtruck.caisse&action=sale&amount=" + cents +
         "&clientTransactionId=" + Uri.encode(id) +
         "&customerTrns=" + Uri.encode("Ma Mamie") +
