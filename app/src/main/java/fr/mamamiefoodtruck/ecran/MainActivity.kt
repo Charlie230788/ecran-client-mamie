@@ -40,7 +40,9 @@ class MainActivity : Activity() {
     private var lastVivaContactAt: Long = 0L
     private var pingInFlight = false
     private val RECONNECT_GAP_MS = 5 * 60 * 1000L
-    private val RECONNECT_DELAY_MS = 1500L
+    private val RECONNECT_DELAY_MS = 4000L
+    private var pendingCents: Int = 0
+    private var pendingTxId: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -194,6 +196,7 @@ override fun onPause() {
         // etre transmise a la page web comme un vrai "abort" du client.
         if (pingInFlight && o.optString("action", "").equals("abort", ignoreCase = true)) {
             pingInFlight = false
+            firePendingSale()
             return
         }
         reportResultDirect(o)
@@ -342,12 +345,29 @@ override fun onPause() {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
         } catch (e: ActivityNotFoundException) {
             pingInFlight = false
+            firePendingSale()
         }
     }
 
+    private fun firePendingSale() {
+        val id = pendingTxId ?: return
+        pendingTxId = null
+        doLaunchPay(pendingCents, id)
+    }
+
     private fun launchPay(cents: Int, id: String) {
-            startTicker()
-        doLaunchPay(cents, id)
+        startTicker()
+        val now = System.currentTimeMillis()
+        val stale = lastVivaContactAt == 0L || (now - lastVivaContactAt) > RECONNECT_GAP_MS
+        lastVivaContactAt = now
+        if (stale) {
+            pendingCents = cents
+            pendingTxId = id
+            handler.postDelayed({ firePendingSale() }, RECONNECT_DELAY_MS)
+            reconnectPing()
+        } else {
+            doLaunchPay(cents, id)
+        }
     }
     
         private fun doLaunchPay(cents: Int, id: String) {
