@@ -117,6 +117,15 @@ class MainActivity : Activity() {
     private var overlay: View? = null
     private var asked = false
 
+override fun onPause() {
+    super.onPause()
+    // L'ecran a pu s'eteindre (mise en veille) ou l'appli passer en arriere-plan :
+    // le lien Bluetooth entre Viva Terminal et le Mini Card Reader peut avoir ete
+    // coupe entre-temps, meme si ca fait moins de 5 minutes. On force un ping de
+    // reconnexion avant le prochain paiement des qu'on revient au premier plan.
+    lastVivaContactAt = 0L
+}
+    
     override fun onResume() {
         super.onResume()
         if (Settings.canDrawOverlays(this)) {
