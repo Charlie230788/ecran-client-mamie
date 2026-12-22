@@ -44,6 +44,17 @@ class MainActivity : Activity() {
     private var pendingCents: Int = 0
     private var pendingTxId: String? = null
 
+    // Reveil automatique de Viva Terminal a la sortie de veille : quand la tablette
+    // revient au premier plan apres une longue pause (ecran eteint), on ouvre Viva
+    // Terminal quelques secondes, exactement comme quand on le rouvre a la main,
+    // pour qu'il reconnecte le Mini Card Reader. Puis on revient tout seul sur l'ecran client.
+    private var pausedAt: Long = 0L
+    private var waking = false
+    private var wakeStartedAt: Long = 0L
+    private var lastPayAt: Long = 0L
+    private val WAKE_AFTER_PAUSE_MS = 3 * 60 * 1000L
+    private val WAKE_STAY_MS = 6000L
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,6 +113,8 @@ class MainActivity : Activity() {
         }
         handleIntent(intent)
         load()
+        // Demarrage a froid de l'appli : on reveille aussi Viva Terminal.
+        handler.postDelayed({ wakeViva() }, 3000)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -126,10 +139,17 @@ override fun onPause() {
     // coupe entre-temps, meme si ca fait moins de 5 minutes. On force un ping de
     // reconnexion avant le prochain paiement des qu'on revient au premier plan.
     lastVivaContactAt = 0L
+    if (!waking) pausedAt = System.currentTimeMillis()
 }
     
     override fun onResume() {
         super.onResume()
+        val p = pausedAt
+        pausedAt = 0L
+        if (p > 0L && !waking && pendingTxId == null && !pingInFlight &&
+            System.currentTimeMillis() - p > WAKE_AFTER_PAUSE_MS) {
+            handler.postDelayed({ wakeViva() }, 800)
+        }
         if (Settings.canDrawOverlays(this)) {
             ensureOverlay()
         } else {
@@ -349,6 +369,33 @@ override fun onPause() {
         }
     }
 
+    // Ouvre Viva Terminal (comme a la main) puis revient sur l'ecran client.
+    private fun wakeViva() {
+        if (waking || pendingTxId != null || pingInFlight) return
+        val li = packageManager.getLaunchIntentForPackage("com.vivawallet.spoc.payapp") ?: return
+        waking = true
+        wakeStartedAt = System.currentTimeMillis()
+        try {
+            li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(li)
+        } catch (e: Exception) {
+            waking = false
+            return
+        }
+        handler.postDelayed({
+            // Si un paiement a ete lance pendant le reveil, on ne revient pas : on laisse Viva encaisser.
+            if (lastPayAt < wakeStartedAt) try {
+                val back = Intent(this, MainActivity::class.java)
+                back.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                startActivity(back)
+            } catch (e: Exception) {
+            }
+            handler.postDelayed({ waking = false }, 1500)
+            // Viva vient d'etre reveille : pas besoin d'un 2e ping au prochain paiement.
+            lastVivaContactAt = System.currentTimeMillis()
+        }, WAKE_STAY_MS)
+    }
+
     private fun firePendingSale() {
         val id = pendingTxId ?: return
         pendingTxId = null
@@ -358,6 +405,13 @@ override fun onPause() {
     private fun launchPay(cents: Int, id: String) {
         startTicker()
         val now = System.currentTimeMillis()
+        lastPayAt = now
+        if (waking) {
+            // Viva Terminal est deja ouvert et en train de se reconnecter : on lance la vente directement.
+            lastVivaContactAt = now
+            doLaunchPay(cents, id)
+            return
+        }
         val stale = lastVivaContactAt == 0L || (now - lastVivaContactAt) > RECONNECT_GAP_MS
         lastVivaContactAt = now
         if (stale) {
