@@ -53,7 +53,15 @@ class MainActivity : Activity() {
     private var wakeStartedAt: Long = 0L
     private var lastPayAt: Long = 0L
     private val WAKE_AFTER_PAUSE_MS = 3 * 60 * 1000L
-    private val WAKE_STAY_MS = 6000L
+    private val WAKE_STAY_MS = 12000L
+
+    // Si Viva repond APPLICATION_NOT_LOGGED (5023) a une vente, on fait comme a la main :
+    // on ouvre Viva Terminal le temps que le lecteur se resynchronise, puis on relance
+    // automatiquement la meme vente (une seule fois par vente).
+    private var lastSaleCents: Int = 0
+    private var lastSaleId: String? = null
+    private val retriedIds = HashSet<String>()
+    private val RECOVER_STAY_MS = 12000L
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -219,6 +227,7 @@ override fun onPause() {
             firePendingSale()
             return
         }
+        if (tryRecoverNotLogged(o)) return
         reportResultDirect(o)
         pending = o.toString()
     }
@@ -396,6 +405,33 @@ override fun onPause() {
         }, WAKE_STAY_MS)
     }
 
+    private fun tryRecoverNotLogged(o: JSONObject): Boolean {
+        val raw = o.toString()
+        if (!(raw.contains("NOT_LOGGED", ignoreCase = true) || raw.contains("5023"))) return false
+        val id = o.optString("clientTransactionId", "").ifEmpty { lastSaleId ?: "" }
+        if (id.isEmpty() || retriedIds.contains(id)) return false
+        val cents = if (id == lastSaleId) lastSaleCents else 0
+        if (cents <= 0) return false
+        retriedIds.add(id)
+        val li = packageManager.getLaunchIntentForPackage("com.vivawallet.spoc.payapp") ?: return false
+        waking = true
+        wakeStartedAt = System.currentTimeMillis()
+        lastPayAt = wakeStartedAt
+        try {
+            li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(li)
+        } catch (e: Exception) {
+            waking = false
+            return false
+        }
+        handler.postDelayed({
+            lastVivaContactAt = System.currentTimeMillis()
+            doLaunchPay(cents, id)
+            handler.postDelayed({ waking = false }, 3000)
+        }, RECOVER_STAY_MS)
+        return true
+    }
+
     private fun firePendingSale() {
         val id = pendingTxId ?: return
         pendingTxId = null
@@ -425,6 +461,8 @@ override fun onPause() {
     }
     
         private fun doLaunchPay(cents: Int, id: String) {
+        lastSaleCents = cents
+        lastSaleId = id
         val uri = "vivapayclient://pay/v1?appId=fr.mamamiefoodtruck.caisse&action=sale&amount=" + cents +
         "&clientTransactionId=" + Uri.encode(id) +
         "&customerTrns=" + Uri.encode("Ma Mamie") +
